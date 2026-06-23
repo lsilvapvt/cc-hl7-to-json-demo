@@ -1,0 +1,13 @@
+# Maven build output
+target/
+
+# Local demo config (contains API credentials) and run state
+demo.config
+.demo-state
+
+# Editor / OS
+.idea/
+*.iml
+.DS_Store
+
+.claude/settings.local.json

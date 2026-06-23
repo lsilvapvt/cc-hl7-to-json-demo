@@ -1,0 +1,45 @@
+# Copy to demo.config and fill in. demo.config is sourced by deploy-demo.sh.
+# Anything left blank that has a sensible default will be created automatically.
+
+# --- Authentication -----------------------------------------------------------
+# A Confluent Cloud API key/secret with org/environment management rights
+# (create one in the CC console: "Cloud API keys"). When exported, the Confluent
+# CLI uses these automatically for management commands — no `confluent login` needed.
+# These MUST be a *Cloud* API key (org-scoped), NOT a cluster API key.
+export CONFLUENT_CLOUD_API_KEY=""
+export CONFLUENT_CLOUD_API_SECRET=""
+
+# --- Reuse existing resources (leave blank to create new) ---------------------
+ENV_ID=""           # e.g. env-abc123   (reuse an existing environment)
+CLUSTER_ID=""       # e.g. lkc-abc123   (reuse an existing enterprise cluster)
+COMPUTE_POOL_ID=""  # e.g. lfcp-abc123  (reuse an existing Flink compute pool)
+ARTIFACT_ID=""      # e.g. cfa-abc123   (reuse an existing Flink UDF artifact)
+
+# Reuse a cluster API key for producing sample data. BOTH must be set to reuse —
+# a key's secret cannot be retrieved after creation. Leave blank to create a new
+# key each run (the script prints the new key/secret so you can paste them here).
+CLUSTER_API_KEY=""
+CLUSTER_API_SECRET=""
+
+# --- Names / placement (used when creating new resources) ---------------------
+ENV_NAME="hl7-demo-env"
+CLUSTER_NAME="hl7-demo-cluster"
+COMPUTE_POOL_NAME="hl7-demo-pool"
+CLOUD="gcp"
+REGION="us-central1"        # a GCP region supported by CC Flink + the chosen cluster type
+MAX_CFU="10"                # Flink compute pool size
+
+# Kafka cluster type: basic | standard | enterprise | dedicated
+CLUSTER_TYPE="enterprise"
+# Only used when CLUSTER_TYPE="dedicated" (number of CKUs).
+CLUSTER_CKU="1"
+
+# --- Demo objects -------------------------------------------------------------
+SOURCE_TOPIC="hl7-source"
+TARGET_TOPIC="patient-json"
+FUNCTION_NAME="hl7_to_json"
+ARTIFACT_NAME="hl7-to-json-udf"
+UDF_CLASS="com.confluent.hca.hl7.Hl7ToJsonFunction"
+
+# Number of sample HL7 records to produce.
+SAMPLE_COUNT="10"
