@@ -177,8 +177,6 @@ confluent flink artifact create hl7-to-json-udf \
 - **Cost:** clusters, Flink compute pools, and running statements incur charges while
   active — use `--teardown` when finished (see the Teardown section for exactly what it
   deletes vs. keeps).
-```
-
 
 ---
 
