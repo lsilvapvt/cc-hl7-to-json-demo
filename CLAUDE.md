@@ -60,18 +60,29 @@ cluster ID. The script must:
 ## Repository layout
 - [pom.xml](pom.xml) — Maven build; shades a self-contained UDF JAR. Java 11 target.
 - [src/main/java/com/confluent/hca/hl7/Hl7ToJsonFunction.java](src/main/java/com/confluent/hca/hl7/Hl7ToJsonFunction.java)
-  — the Flink `ScalarFunction`. Uses HAPI's `Terser` (message-type agnostic), emits
-  JSON via Jackson, omits empty fields, and returns a `_parseError` JSON on failure.
-- [src/test/java/com/confluent/hca/hl7/Hl7ToJsonFunctionTest.java](src/test/java/com/confluent/hca/hl7/Hl7ToJsonFunctionTest.java)
-  — JUnit 5 tests for field extraction and error handling.
-- [src/README.md](src/README.md) — UDF design, its limitations (curated field
-  whitelist, first-occurrence only, ER7-only, flat output), and how to extend it to a
-  generic "ingest anything" UDF (walk the HAPI message tree, preserve repetitions/Z
-  segments). Note: the UDF reads by standard HL7 coordinates, so it is NOT tied to the
-  synthetic sample data — but it only emits the segments/fields it explicitly reads.
+  — **curated** UDF (`hl7_to_json`). HAPI `Terser`, flat friendly-named JSON for a fixed
+  MSH/PID/NK1/PV1 set. Note: relies on HAPI's typed model, so it needs the
+  `hapi-structures-v2x` jar for the message's `MSH-12` version; only v2.5 is bundled, so
+  e.g. a v2.3 message yields only MSH.
+- [src/main/java/com/confluent/hca/hl7/Hl7ToJsonFullFunction.java](src/main/java/com/confluent/hca/hl7/Hl7ToJsonFullFunction.java)
+  — **generic "ingest anything"** UDF (`hl7_to_json_full`). Parses the HL7 ER7 wire
+  format directly (no HAPI), version-independent; emits every segment/field/repetition,
+  arrays for repeats, and flattens OBX (OBX-3 code → OBX-5 value).
+- [src/test/java/com/confluent/hca/hl7/](src/test/java/com/confluent/hca/hl7/)
+  — JUnit 5 tests for both UDFs.
+- [src/README.md](src/README.md) — design/coverage of **both** UDFs (curated vs generic),
+  the curated UDF's version-structure caveat, and the generic UDF's output shape + OBX
+  flattening.
+- [samples/](samples/) — customer-provided artifacts: `adt_sample_messages.rtf` (original;
+  contains connector config internals — NOT for commit) and `adt_sample_messages.hl7`
+  (extracted, clean, CR-delimited, 3 ADT^A08 v2.3 messages for producing/testing).
 - [scripts/generate-hl7-data.sh](scripts/generate-hl7-data.sh) — emits fictitious
-  ADT^A01 messages, one Kafka record per line (CR-separated segments, LF-separated
-  records). Edit the `PATIENTS` array to change/extend the sample data.
+  **ADT^A08 v2.3** messages modeled on the customer's samples (PID w/ repeating IDs,
+  Z-segments, NK1×2, PV1/PV2, ~35-row OBX key/value block, AL1, DG1, GT1, IN1, etc.),
+  one Kafka record per line (CR-separated segments, LF-separated records). 3 patient
+  templates (`PATIENTS` array); identity fields (MRN/account/SSN) are derived from the
+  record sequence so every record is a **distinct** patient even when `SAMPLE_COUNT`
+  exceeds the template count.
 - [scripts/deploy-demo.sh](scripts/deploy-demo.sh) — end-to-end Confluent CLI deploy
   (env, Kafka cluster, compute pool, topics, produce, build, artifact upload,
   `CREATE FUNCTION`, transform statement). Supports `--teardown`. The cluster type is
@@ -97,9 +108,11 @@ cluster ID. The script must:
 ## Gotchas
 - HL7 segments must be carriage-return (`\r`) separated within a single Kafka record;
   the generator and UDF both rely on this. The UDF normalizes `\r\n`/`\n` to `\r`.
-- PV1/PID field positions are pipe-position sensitive — when editing sample data,
-  verify field offsets (the attending doctor is PV1-7, visit number PV1-19, admit
-  datetime PV1-44) rather than eyeballing pipe counts.
+- The default `hl7_to_json_full` UDF parses the ER7 wire format directly, so it is
+  position- and version-independent (no fixed coordinate assumptions). The curated
+  `hl7_to_json` UDF instead reads fixed coordinates via HAPI `Terser` AND needs the
+  `hapi-structures-v2x` jar for the message's `MSH-12` version — only v2.5 is bundled,
+  so it returns only MSH for the v2.3 sample data. Default deploy uses the full UDF.
 - Schema-less topics are modeled by Flink as `(key BYTES, val BYTES)`. The transform
   decodes (`DECODE(val,'UTF-8')`), applies the UDF, and re-encodes (`ENCODE(...,'UTF-8')`)
   to match the two-column sink, passing `key` through. Adjust if topics carry a schema.

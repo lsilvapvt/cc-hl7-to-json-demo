@@ -10,4 +10,8 @@ demo.config
 *.iml
 .DS_Store
 
+# Claude Code local settings (machine-specific; may hold local allowlists)
 .claude/settings.local.json
+
+# Customer-provided raw samples (may contain connector internals / sensitive data)
+samples/*.rtf

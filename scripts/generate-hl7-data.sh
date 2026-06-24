@@ -1,50 +1,142 @@
 #!/usr/bin/env bash
 #
-# Generates fictitious HL7 v2 (ADT^A01) patient messages.
+# Generates fictitious HL7 v2.3 ADT^A08 (Update Patient Information) messages whose
+# structure mirrors the customer's sample records: MSH, EVN, PID (with repeating
+# identifiers), PD1, Z-segments (ZPI/ZEI/ZVI/ZAL/ZGI), NK1 (x2), PV1, PV2, a rich
+# OBX key/value block, AL1 (x2), DG1 (x2), GT1, IN1, ACC, UB2.
 #
 # Each message is emitted on a SINGLE line so it maps to one Kafka record:
 #   - HL7 segments are separated by a carriage return (\r), as the standard requires.
 #   - Records are separated by a line feed (\n), which `confluent kafka topic produce`
 #     uses as its record delimiter when reading from stdin.
 #
-# Usage:
-#   ./generate-hl7-data.sh [COUNT]      # default COUNT = number of built-in samples
+# These messages exercise the GENERIC UDF (hl7_to_json_full); the curated UDF only
+# reads MSH/PID/NK1/PV1 and would ignore most of this content (and, being HL7 v2.3,
+# would need hapi-structures-v23 to parse at all).
 #
-# All names, identifiers, addresses and SSNs below are entirely fictitious.
+# Usage:
+#   ./generate-hl7-data.sh [COUNT]      # default COUNT = number of built-in patients (3)
+#
+# All names, identifiers, addresses, SSNs and phone numbers below are entirely
+# fictitious. Do not use real PHI.
 
 set -euo pipefail
 
-# patient records: id|family|given|middle|dob|sex|race|street|city|state|zip|phone|ssn|lang|marital|class|location|room|bed|service|doctorId|docFamily|docGiven|visit|nokName|nokRel|nokPhone
+# 39 pipe-delimited fields per patient, in this order:
+# fac|ptid|acct|last|first|mi|dob|sex|race|street|city|state|zip|phone|lang|marital|
+# ssn|ethnic|nkrel|vclass|vloc|attlast|attfirst|svc|icd|icddesc|payerid|payername|
+# payertype|hp_sch|eddx|income|hhsz|score|ada|advdir|hie|copay|prevtype
 PATIENTS=(
-  "MRN100001|DOE|JOHN|Q|19850312|M|2106-3|123 MAIN ST|NASHVILLE|TN|37203|(615)555-1234|123-45-6789|EN|M|I|ICU|101|A|SUR|D1001|SMITH|ROBERT|V100001|DOE^JANE|SPO|(615)555-4321"
-  "MRN100002|GARCIA|MARIA|L|19920727|F|2131-1|55 OAK AVE|AUSTIN|TX|78701|(512)555-2244|234-56-7890|ES|S|O|ED|002|B|EM|D1002|JONES|EMILY|V100002|GARCIA^LUIS|SPO|(512)555-2255"
-  "MRN100003|NGUYEN|MINH||19780105|M|2028-9|9 PINE RD|SAN JOSE|CA|95112|(408)555-3300|345-67-8901|VI|M|I|MED|320|C|MED|D1003|PATEL|ANITA|V100003|NGUYEN^LAN|SPO|(408)555-3311"
-  "MRN100004|JOHNSON|SARAH|B|20010918|F|2054-5|4421 ELM ST|ATLANTA|GA|30303|(404)555-4410|456-78-9012|EN|S|O|CLINIC|110|A|CAR|D1004|BROWN|DAVID|V100004|JOHNSON^MARK|FTH|(404)555-4422"
-  "MRN100005|MUELLER|HANS||19601230|M|2106-3|17 BIRCH LN|DENVER|CO|80202|(303)555-5500|567-89-0123|DE|W|I|SURG|205|D|SUR|D1005|LEE|GRACE|V100005|MUELLER^GRETA|DAU|(303)555-5511"
-  "MRN100006|OKAFOR|CHIDI|E|19950604|M|2058-6|88 CEDAR CT|HOUSTON|TX|77002|(713)555-6600|678-90-1234|EN|S|E|ED|003|A|EM|D1006|WILSON|JAMES|V100006|OKAFOR^NGOZI|SIB|(713)555-6611"
-  "MRN100007|SMITH|EMILY|R|19880221|F|2106-3|6 MAPLE DR|SEATTLE|WA|98101|(206)555-7700|789-01-2345|EN|D|I|MAT|410|B|OBS|D1007|TAYLOR|LINDA|V100007|SMITH^TOM|SPO|(206)555-7711"
-  "MRN100008|KIM|JISOO||19990910|F|2028-9|231 SPRUCE WAY|CHICAGO|IL|60601|(312)555-8800|890-12-3456|KO|S|O|CLINIC|120|A|MED|D1008|ANDERSON|PAUL|V100008|KIM^JUNHO|FTH|(312)555-8811"
-  "MRN100009|ROSSI|GIULIA|M|19730417|F|2106-3|12 WALNUT ST|BOSTON|MA|02108|(617)555-9900|901-23-4567|IT|M|I|ICU|102|C|CAR|D1009|THOMAS|NANCY|V100009|ROSSI^MARCO|SPO|(617)555-9911"
-  "MRN100010|HASSAN|OMAR|A|19820829|M|2106-3|77 ASH BLVD|PHOENIX|AZ|85001|(602)555-1010|012-34-5678|AR|M|E|MED|330|D|MED|D1010|MOORE|KAREN|V100010|HASSAN^AMINA|SPO|(602)555-1020"
+  "FAC001|P0000000001|A00000000001|ANDERSON|JAMES|R|19600101|M|White|100 MAPLE ST|NASHVILLE|TN|37203|000-000-0001|English|Single|000-00-0001|Non-Hispanic or Latino|Spouse|Inpatient|ED|SMITH|ROBERT|Med Surg|K56.609|Unspecified intestinal obstruction|556000001|Medicare|Medicare|MEDICARE A|NAUSEA OR VOMITING|75000|3|310|No Needs Identified|Yes|Accepted|0.00|Inpatient"
+  "FAC002|P0000000002|A00000000002|GARCIA|MARIA|K|19720315|F|Black or African American|200 OAK LANE|ATLANTA|GA|30303|000-000-0004|Spanish|Married|000-00-0002|Non-Hispanic or Latino|Parent|Outpatient|CLINIC|JONES|EMILY|Orthopedics|M17.11|Primary osteoarthritis right knee|556000002|Aetna|Commercial|COMMERCIAL|KNEE PAIN|55000|4|250|Interpreter Required|No|Accepted|30.00|Outpatient"
+  "FAC003|P0000000003|A00000000003|NGUYEN|MINH|J|19801120|M|Asian|300 PINE PKWY|HOUSTON|TX|77002|000-000-0007|Vietnamese|Divorced|000-00-0003|Hispanic or Latino|Child|Emergency|ED|PATEL|ANITA|Neurology|I21.9|Acute myocardial infarction unspecified|556000003|Texas Medicaid|Medicaid|MEDICAID|CHEST PAIN|32000|5|180|Interpreter Required|Yes|Declined|0.00|Emergency"
 )
 
 COUNT="${1:-${#PATIENTS[@]}}"
-
 now="$(date +%Y%m%d%H%M%S)"
 seq_num=0
 
-for ((i = 0; i < COUNT; i++)); do
-  rec="${PATIENTS[$((i % ${#PATIENTS[@]}))]}"
-  IFS='|' read -r id family given middle dob sex race street city state zip phone ssn lang marital class location room bed service docId docFamily docGiven visit nokName nokRel nokPhone <<< "$rec"
+build_message() {
+  local profile="$1" seq="$2"
+  local fac ptid acct last first mi dob sex race street city state zip phone lang \
+        marital ssn ethnic nkrel vclass vloc attlast attfirst svc icd icddesc \
+        payerid payername payertype hp_sch eddx income hhsz score ada advdir hie \
+        copay prevtype
+  IFS='|' read -r fac ptid acct last first mi dob sex race street city state zip \
+      phone lang marital ssn ethnic nkrel vclass vloc attlast attfirst svc icd \
+      icddesc payerid payername payertype hp_sch eddx income hhsz score ada advdir \
+      hie copay prevtype <<< "$profile"
 
-  seq_num=$((seq_num + 1))
-  ctrl="$(printf 'MSG%05d' "$seq_num")"
+  # Make every record a distinct patient: derive the identity fields from the global
+  # record sequence so MRN / account / SSN are unique even when cycling the 3 templates.
+  # (The clinical/demographic variety still comes from the templates.) The profile's
+  # own ptid/acct/ssn values are placeholders and are intentionally overridden here.
+  ptid="P$(printf '%010d' "$seq")"
+  acct="A$(printf '%010d' "$seq")"
+  ssn="000-00-$(printf '%04d' "$seq")"
 
-  msh="MSH|^~\\&|EPIC|Hospital-RIVERSIDE|RECEIVER|Hospital-CENTRAL|${now}||ADT^A01|${ctrl}|P|2.5"
-  pid="PID|1||${id}^^^Hospital^MR||${family}^${given}^${middle}^^||${dob}|${sex}||${race}|${street}^^${city}^${state}^${zip}^USA||${phone}|||${lang}|${marital}|||${ssn}"
-  nk1="NK1|1|${nokName}|${nokRel}||${nokPhone}"
-  pv1="PV1|1|${class}|${location}^${room}^${bed}||||${docId}^${docFamily}^${docGiven}|||${service}|||||||||${visit}|||||||||||||||||||||||||${now}"
+  local commid="${ptid}0"
+  local ctrl; ctrl="CRN_${fac}_ADT_MSG$(printf '%010d' "$seq")"
+  local att="${attlast}^${attfirst}^A^^^^MD"
+
+  local s=()
+  s+=("MSH|^~\\&|PM_TRAN|${fac}|||${now}||ADT^A08|${ctrl}|P|2.3||CRN_NCA||||8859/1")
+  s+=("EVN|A08|${now}")
+  s+=("PID|1||${ptid}^^^${fac} MRN^MRN^CAC_Contrib_Syst~${commid}^^^${fac} Community MRN^Community Medical Record Number^MEDIPAC~^^^Federated Person Principal^Federated Person Principal|${acct}|${last}^${first}^${mi}||${dob}|${sex}||${race}|${street}^^${city}^${state}^${zip}||${phone}||${lang}|${marital}||${acct}|${ssn}|||${ethnic}|||0|||USA")
+  s+=("PD1||||PHYS_${fac}^DOCTOR-${last}^CARE^^^^^^${fac} Physician Id^^^^PCP|||None")
+  s+=("ZPI|1|||||||||PHYS_${fac}^DOCTOR-${last}^CARE^A|||||Human||||||||||||||||000-000-0000||||0000|${now}")
+  s+=("ZEI|1|SYNTHETIC|SYNTHETIC||||||||SYNTHETIC||||||${now}")
+  s+=("NK1|1|${last}^KELLY^A|${nkrel}|201 ${city} AVE^Apt. 1^${city}^${state}^${zip}|000-000-0002||Emergency Contact|||||||||||||${lang}")
+  s+=("NK1|2|${last}^MORGAN^B|${nkrel}|201 ${city} AVE^Apt. 1^${city}^${state}^${zip}|000-000-0002||Next of Kin|||||||||||||${lang}")
+  s+=("PV1|1|${vclass}|${vloc}-${fac}^^^${fac} HOSP^^Ambulatory(s)^MAIN|Emergency|||${att}|||${svc}||||Home/Work|||${att}|${vclass}|Managed Care||||||||||||||||Active|||${fac} HOSP||Active")
+  s+=("PV2||${svc}|^${icddesc}||||||||||||||||||Visitors OK||^^${acct}")
+  s+=("ZVI||||ADMIT NOTE FOR ${last}||||WI|Walked||Patient||||${now}")
+
+  # OBX key/value block (OBX-3 = local code, OBX-5 = value).
+  local obx=(
+    "ST|HP_SCH|${hp_sch}"
+    "CE|MED_NEC_IND|MN Passed"
+    "CE|APPTTYPE1|${prevtype}"
+    "CE|PSG_AUTH|Yes"
+    "CE|APPTTYPE2|${prevtype} PAT"
+    "CE|SUP_LANG|${lang}"
+    "CE|PMABN|N/A"
+    "CE|ADA_NEEDS|${ada}"
+    "CE|EDDXSELECT|${eddx}"
+    "NM|HASP_HH_INCM|${income}"
+    "NM|HASP_HH_SZ|${hhsz}"
+    "CE|HASP_ELIGIBL|No"
+    "CE|HASP_MCAID|No"
+    "NM|HASP_SCRE|${score}"
+    "CE|NO_ADV|Does not wish to execute"
+    "ST|MSJ_AMTCLT|0"
+    "ST|MSJ_AMTDUE|0"
+    "CE|ADV_DIRECT|${advdir}"
+    "CE|GHP_COVERAGE|No"
+    "DT|ARR_DATTIME|${now}"
+    "DT|HSP_BEGIN|${now}"
+    "DT|HSP_COMPLETE|${now}"
+    "CE|PCP_NOTIFIED|Yes"
+    "CE|PREVPATTYPE|${prevtype}"
+    "CE|RES_STUDY|No"
+    "CE|VA_BEN|No"
+    "CE|DOC_FINAL|1"
+    "CE|DELAY_REASON|Waiting for Bed Assignment"
+    "ST|P_GROUP|105"
+    "CE|P_PROVIDER|${payername}"
+    "ST|CHAR COPAY 1|${copay}"
+    "CE|HIE_CONSENT|${hie}"
+    "CE|ELEC_STATEME|Yes"
+    "CE|TEXT_MSG|Yes"
+    "ST|REG_DT_TM|${now}"
+  )
+  local i=0 row otype ocode oval
+  for row in "${obx[@]}"; do
+    i=$((i + 1))
+    IFS='|' read -r otype ocode oval <<< "$row"
+    s+=("OBX|${i}|${otype}|${ocode}||${oval}")
+  done
+
+  s+=("AL1|1|Drug|##NOMEN##,AL1,ceStruct,allergy,1237,SYNTH-ALLERGEN^SYNTH ALLERGEN^Multum Drug||##NOMEN##,AL1,string,reaction,1242,SYNTH-REACTION")
+  s+=("ZAL|SNAPSHOT|${now}|40000001|40000001|Allergy|Active|##NOMEN##,ZAL,ceStruct,reaction,1242,SYNTH-REACTION^Rash^SNOMED 2nd ed||||${now}|${att}|0")
+  s+=("AL1|2|Drug|##NOMEN##,AL1,ceStruct,allergy,645901,NKA^NKA^Allergy")
+  s+=("DG1|1|ICD10-CM|${icd}|${icddesc}||Admitting|||||||||1|")
+  s+=("DG1|2|ICD10-CM|${icd}|${icddesc}|${now}|Admitting|||||||||1|")
+  s+=("GT1|1||${last}^${first}^||300 ${city} BLVD^Suite 1^${city}^${state}^${zip}|000-000-0003||${sex}|SYNTH|Default Guarantor|SYNTH")
+  s+=("ZGI|||SYNTHETIC")
+  s+=("IN1|1|${payerid}^${payername}^^^${payername}|GRP001|${payername}|PO BOX 1000^^${city}^${state}^${zip}^US^business||800-000-0000^Business|||||${now}||||${last}^${first}^${mi}|01|${dob}||||1|||||||||||||${payertype}|||||||Active|${sex}||||||")
+  s+=("ACC||Not Accident Related")
+  s+=("UB2|||||||11 Onset of Symptoms/Illness^${now}")
 
   # Join segments with CR, terminate the record with LF.
-  printf '%s\r%s\r%s\r%s\n' "$msh" "$pid" "$nk1" "$pv1"
+  local out="${s[0]}" j
+  for ((j = 1; j < ${#s[@]}; j++)); do
+    out+=$'\r'"${s[j]}"
+  done
+  printf '%s\n' "$out"
+}
+
+for ((n = 0; n < COUNT; n++)); do
+  seq_num=$((seq_num + 1))
+  build_message "${PATIENTS[$((n % ${#PATIENTS[@]}))]}" "$seq_num"
 done

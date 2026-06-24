@@ -51,8 +51,13 @@ Key facts you'll need later:
 | Item | Value |
 |------|-------|
 | JAR file | `target/hl7-to-json-udf-1.0.0.jar` |
-| UDF class (fully qualified) | `com.confluent.hca.hl7.Hl7ToJsonFunction` |
-| Suggested function name | `hl7_to_json` |
+| UDF class (default — generic) | `com.confluent.hca.hl7.Hl7ToJsonFullFunction` |
+| Suggested function name | `hl7_to_json_full` |
+| Curated alternative (MSH/PID/NK1/PV1, v2.5) | `com.confluent.hca.hl7.Hl7ToJsonFunction` → `hl7_to_json` |
+
+This guide uses the **generic** UDF (`hl7_to_json_full`) by default — it emits the whole
+message and works for any HL7 v2.x version. See [src/README.md](src/README.md) to choose
+between the two.
 
 > The `flink-table-common` dependency is `provided` (the CC Flink runtime supplies it),
 > so it is intentionally **not** bundled — this is expected.
@@ -96,15 +101,15 @@ Key facts you'll need later:
 3. Run the `CREATE FUNCTION` DDL, substituting the artifact ID and version from Step 2:
 
    ```sql
-   CREATE FUNCTION `hl7_to_json`
-     AS 'com.confluent.hca.hl7.Hl7ToJsonFunction'
+   CREATE FUNCTION `hl7_to_json_full`
+     AS 'com.confluent.hca.hl7.Hl7ToJsonFullFunction'
      USING JAR 'confluent-artifact://<ARTIFACT_ID>/<VERSION>';
    ```
 
    Example:
    ```sql
-   CREATE FUNCTION `hl7_to_json`
-     AS 'com.confluent.hca.hl7.Hl7ToJsonFunction'
+   CREATE FUNCTION `hl7_to_json_full`
+     AS 'com.confluent.hca.hl7.Hl7ToJsonFullFunction'
      USING JAR 'confluent-artifact://cfa-abc123/ver-xyz789';
    ```
 
@@ -114,7 +119,18 @@ Key facts you'll need later:
    SHOW USER FUNCTIONS;   -- or: SHOW FUNCTIONS;
    ```
 
-   You should see `hl7_to_json` in the list.
+   You should see `hl7_to_json_full` in the list.
+
+> **Two UDFs ship in the same JAR.** This guide uses `hl7_to_json_full` (generic: the
+> entire message — all segments incl. `Z*`, repetitions as arrays, OBX flattened to
+> key/value; any HL7 v2.x version). If you instead want the curated MSH/PID/NK1/PV1
+> subset (HL7 v2.5 only), register that one against the **same** artifact:
+> ```sql
+> CREATE FUNCTION `hl7_to_json`
+>   AS 'com.confluent.hca.hl7.Hl7ToJsonFunction'
+>   USING JAR 'confluent-artifact://<ARTIFACT_ID>/<VERSION>';
+> ```
+> See [src/README.md](src/README.md) for the trade-offs.
 
 > 📖 **Confluent docs:**
 > [`CREATE FUNCTION` statement](https://docs.confluent.io/cloud/current/flink/reference/statements/create-function.html) ·
@@ -158,7 +174,7 @@ You need a **target topic** to hold the JSON output. Either create it first
 Run this to see JSON for a few records before committing to a continuous job:
 
 ```sql
-SELECT hl7_to_json(DECODE(`val`, 'UTF-8')) AS patient_json
+SELECT hl7_to_json_full(DECODE(`val`, 'UTF-8')) AS patient_json
 FROM `<your-source-topic>`
 LIMIT 5;
 ```
@@ -172,13 +188,13 @@ For a schema-less target topic `(key BYTES, val BYTES)`:
 INSERT INTO `<your-target-topic>`
 SELECT
   `key`,
-  ENCODE(hl7_to_json(DECODE(`val`, 'UTF-8')), 'UTF-8')
+  ENCODE(hl7_to_json_full(DECODE(`val`, 'UTF-8')), 'UTF-8')
 FROM `<your-source-topic>`;
 ```
 
 What each part does:
 - `DECODE(val, 'UTF-8')` — source HL7 bytes → string for the UDF
-- `hl7_to_json(...)` — HL7 string → JSON string
+- `hl7_to_json_full(...)` — HL7 string → JSON string (use `hl7_to_json` for the curated subset)
 - `ENCODE(..., 'UTF-8')` — JSON string → bytes for the sink `val` column
 - `key` — passed through unchanged (so the result matches the sink's two columns)
 
@@ -206,26 +222,25 @@ SELECT DECODE(`val`, 'UTF-8') AS json FROM `<your-target-topic>` LIMIT 10;
 **Option B — Console topic viewer:** go to **Topics → `<your-target-topic>` →
 Messages** and confirm JSON records are arriving.
 
-A transformed record looks like:
+A transformed record from `hl7_to_json_full` looks like (one object per segment, field
+numbers as keys, arrays for repeats, flattened `OBX`; abridged):
 
 ```json
 {
-  "sendingApplication": "EPIC",
-  "messageType": "ADT",
-  "triggerEvent": "A01",
-  "patientId": "MRN100001",
-  "familyName": "DOE",
-  "givenName": "JOHN",
-  "dateOfBirth": "19850312",
-  "administrativeSex": "M",
-  "addressCity": "NASHVILLE",
-  "addressState": "TN",
-  "patientClass": "I",
-  "assignedPatientLocation": "ICU",
-  "attendingDoctorFamilyName": "SMITH",
-  "visitNumber": "V100001"
+  "MSH": { "9": { "1": "ADT", "2": "A08" }, "12": "2.3" },
+  "PID": {
+    "3": [ { "1": "P0000000001", "5": "MRN" }, { "1": "P00000000010", "6": "MEDIPAC" } ],
+    "5": { "1": "ANDERSON", "2": "JAMES", "3": "R" }, "8": "M", "10": "White"
+  },
+  "NK1": [ { "...": "..." }, { "...": "..." } ],
+  "DG1": [ { "3": "K56.609", "4": "Unspecified intestinal obstruction" }, { "...": "..." } ],
+  "IN1": { "...": "..." },
+  "OBX": { "HP_SCH": "MEDICARE A", "EDDXSELECT": "NAUSEA OR VOMITING", "HASP_HH_INCM": "75000" }
 }
 ```
+
+(The curated `hl7_to_json` instead returns a flat object with friendly keys like
+`patientId`, `familyName`, … for MSH/PID/NK1/PV1 only.)
 
 > 📖 **Confluent docs:**
 > [Monitor & manage Flink SQL statements](https://docs.confluent.io/cloud/current/flink/operate-and-deploy/monitor-statements.html)
@@ -237,10 +252,10 @@ A transformed record looks like:
 - **Region mismatch:** the artifact, function, and statement must all be in the same
   cloud/region as the compute pool. If `CREATE FUNCTION` can't find the artifact,
   re-check the region selector.
-- **Fields you don't see:** the sample UDF extracts a curated MSH/PID/NK1/PV1 field
-  set only (first occurrence). It silently ignores other segments (OBX, DG1, AL1,
-  IN1, Z-segments, …). See [src/README.md](src/README.md) for the full list of
-  limitations and how to extend it to an "ingest anything" UDF.
+- **Fields you don't see:** `hl7_to_json` (curated) extracts only a MSH/PID/NK1/PV1
+  subset (first occurrence) and assumes HL7 v2.5. If fields are missing, or your data has
+  OBX/DG1/AL1/IN1/Z-segments, or isn't v2.5, use **`hl7_to_json_full`** instead — it
+  emits the whole message and is version-independent. See [src/README.md](src/README.md).
 - **Bad records don't crash the job:** an unparseable HL7 message produces a JSON
   object with a `_parseError` field instead of failing the statement. To emit log
   output from the UDF itself, see
@@ -248,7 +263,7 @@ A transformed record looks like:
 - **Updating the UDF code:** artifact names are unique per cloud/region/environment.
   To deploy changed bytecode, upload a **new version** of the artifact (or a new
   artifact name) and re-run `CREATE FUNCTION` (drop the old one first with
-  `DROP FUNCTION hl7_to_json;` if needed).
+  `DROP FUNCTION hl7_to_json_full;` if needed).
 - **Input format:** the UDF expects pipe-delimited (ER7) HL7 v2, one message per
   Kafka record, with segments separated by carriage returns (`\r`).
 

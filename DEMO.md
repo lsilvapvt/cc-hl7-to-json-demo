@@ -6,17 +6,25 @@ second Kafka topic — on a Kafka cluster on GCP (type configurable via `CLUSTER
 default `enterprise`).
 
 ```
-[hl7-source topic]  --(CC Flink statement: hl7_to_json UDF)-->  [patient-json topic]
-   raw HL7 v2                                                       JSON records
+[hl7-source topic]  --(CC Flink: hl7_to_json_full UDF)-->  [patient-json topic]
+   raw HL7 v2 (ADT^A08)                                       full JSON records
 ```
+
+By default the demo deploys and uses the **generic** UDF (`hl7_to_json_full`), which
+emits the entire message (all segments incl. Z-segments, repetitions as arrays, and
+flattened OBX) and handles any HL7 v2.x version. The sample data is **fictitious
+`ADT^A08` v2.3** records modeled on the customer's samples. To use the curated
+MSH/PID/NK1/PV1 UDF instead, set `FUNCTION_NAME`/`UDF_CLASS` in `demo.config` (see the
+comments there).
 
 ## What gets built
 
 | Artifact | File |
 |----------|------|
-| Java UDF (HAPI HL7 v2 → JSON) | [src/main/java/com/confluent/hca/hl7/Hl7ToJsonFunction.java](src/main/java/com/confluent/hca/hl7/Hl7ToJsonFunction.java) |
+| Generic UDF (full message → JSON) | [src/main/java/com/confluent/hca/hl7/Hl7ToJsonFullFunction.java](src/main/java/com/confluent/hca/hl7/Hl7ToJsonFullFunction.java) |
+| Curated UDF (MSH/PID/NK1/PV1) | [src/main/java/com/confluent/hca/hl7/Hl7ToJsonFunction.java](src/main/java/com/confluent/hca/hl7/Hl7ToJsonFunction.java) |
 | Maven build (shaded uber JAR) | [pom.xml](pom.xml) |
-| Sample HL7 data generator | [scripts/generate-hl7-data.sh](scripts/generate-hl7-data.sh) |
+| Sample HL7 data generator (ADT^A08 v2.3) | [scripts/generate-hl7-data.sh](scripts/generate-hl7-data.sh) |
 | End-to-end deploy script | [scripts/deploy-demo.sh](scripts/deploy-demo.sh) |
 | Config template | [demo.config.example](demo.config.example) |
 
@@ -93,8 +101,8 @@ For every infrastructure resource it intentionally leaves in place, teardown pri
 - `.demo-state` is rewritten on each deploy run, so `--teardown` acts on the **most
   recent** run's creations.
 - Teardown does **not** issue `DROP FUNCTION`. If you keep the cluster, the
-  `hl7_to_json` function definition lingers after its artifact is deleted — drop it
-  manually with `DROP FUNCTION hl7_to_json;` in a Flink workspace if you want it gone.
+  `hl7_to_json_full` function definition lingers after its artifact is deleted — drop it
+  manually with `DROP FUNCTION hl7_to_json_full;` in a Flink workspace if you want it gone.
 
 ## Verifying the results
 
@@ -105,15 +113,22 @@ confluent kafka topic consume patient-json --from-beginning \
   --cluster <CLUSTER_ID> --environment <ENV_ID>
 ```
 
-Expected (one line per record, fields present only when the source had them):
+Expected — the generic UDF emits the full message: one object per segment (arrays for
+repeats), field numbers as keys, and a flattened `OBX` object (abridged):
 
 ```json
-{"sendingApplication":"EPIC","messageType":"ADT","triggerEvent":"A01",
- "patientId":"MRN100001","familyName":"DOE","givenName":"JOHN","dateOfBirth":"19850312",
- "administrativeSex":"M","addressCity":"NASHVILLE","addressState":"TN","ssn":"123-45-6789",
- "patientClass":"I","assignedPatientLocation":"ICU","attendingDoctorFamilyName":"SMITH",
- "visitNumber":"V100001", ...}
+{"MSH":{"9":{"1":"ADT","2":"A08"},"12":"2.3"},
+ "PID":{"3":[{"1":"P0000000001","5":"MRN"},{"1":"P00000000010","6":"MEDIPAC"}],
+        "5":{"1":"ANDERSON","2":"JAMES","3":"R"},"8":"M","10":"White"},
+ "NK1":[{"...":"..."},{"...":"..."}],
+ "DG1":[{"3":"K56.609","4":"Unspecified intestinal obstruction"}, {"...":"..."}],
+ "IN1":{"...":"..."},
+ "OBX":{"HP_SCH":"MEDICARE A","EDDXSELECT":"NAUSEA OR VOMITING","HASP_HH_INCM":"75000", "...":"..."}}
 ```
+
+> Using the curated `hl7_to_json` instead yields a flat object with friendly keys
+> (`patientId`, `familyName`, …) — but note it only reads MSH/PID/NK1/PV1 and requires
+> HL7 v2.5 (it would return only MSH for the v2.3 sample data).
 
 You can also inspect/run statements in the Flink shell:
 
@@ -123,7 +138,7 @@ confluent flink shell --compute-pool <POOL_ID> --environment <ENV_ID>
 ```sql
 SHOW FUNCTIONS;
 -- Schema-less topics are modeled as (key BYTES, val BYTES), so decode val first:
-SELECT hl7_to_json(DECODE(`val`, 'UTF-8')) FROM `hl7-source` LIMIT 5;
+SELECT hl7_to_json_full(DECODE(`val`, 'UTF-8')) FROM `hl7-source` LIMIT 3;
 ```
 
 ## Manual / step-by-step (if you prefer not to use the script)
@@ -140,21 +155,21 @@ confluent kafka cluster use <CLUSTER_ID>
 confluent kafka topic create hl7-source
 confluent kafka topic create patient-json
 
-# 4. Produce sample HL7
-./scripts/generate-hl7-data.sh 10 | confluent kafka topic produce hl7-source
+# 4. Produce sample HL7 (3 fictitious ADT^A08 v2.3 records)
+./scripts/generate-hl7-data.sh | confluent kafka topic produce hl7-source
 
 # 5. Upload the UDF artifact (note the returned artifact id + version)
 confluent flink artifact create hl7-to-json-udf \
   --artifact-file target/hl7-to-json-udf-1.0.0.jar \
   --cloud gcp --region <REGION> --environment <ENV_ID>
 
-# 6. In the Flink shell, register and run:
-#   CREATE FUNCTION hl7_to_json
-#     AS 'com.confluent.hca.hl7.Hl7ToJsonFunction'
+# 6. In the Flink shell, register and run (generic UDF by default):
+#   CREATE FUNCTION hl7_to_json_full
+#     AS 'com.confluent.hca.hl7.Hl7ToJsonFullFunction'
 #     USING JAR 'confluent-artifact://<ARTIFACT_ID>/<VERSION>';
 #
 #   INSERT INTO `patient-json`
-#     SELECT `key`, ENCODE(hl7_to_json(DECODE(`val`, 'UTF-8')), 'UTF-8')
+#     SELECT `key`, ENCODE(hl7_to_json_full(DECODE(`val`, 'UTF-8')), 'UTF-8')
 #     FROM `hl7-source`;
 ```
 
@@ -167,16 +182,23 @@ confluent flink artifact create hl7-to-json-udf \
   passing `key` through. If your topics carry a registered (Avro/JSON/Protobuf) schema,
   the columns differ — run `DESCRIBE \`hl7-source\`;` in the Flink shell and adjust the
   `SELECT` in `start_transform()` (or run it manually).
-- **Data is fictitious.** All names, MRNs, SSNs, and addresses in the generator are
-  fake. Never load real PHI into this demo.
-- **HAPI library:** this uses HAPI **HL7 v2** (`ca.uhn.hapi`), not HAPI FHIR. The UDF
-  uses HAPI's `Terser` so it works across message types (ADT/ORU/ORM/...) and silently
-  omits fields/segments that aren't present.
-- **Error handling:** a record that can't be parsed yields a JSON object with a
-  `_parseError` field instead of failing the whole Flink statement.
+- **Data is fictitious.** The generator emits `ADT^A08` v2.3 records modeled on the
+  customer's sample structure (PID with repeating IDs, NK1×2, PV1/PV2, a ~35-row OBX
+  key/value block, AL1, DG1, GT1, IN1, Z-segments). It ships **3 patient templates** and
+  produces `SAMPLE_COUNT` records, cycling the templates; identity fields (MRN, account,
+  SSN) are derived from the record sequence so **every record is a distinct patient**.
+  All names, MRNs, SSNs, and addresses are fake — never load real PHI.
+- **UDF (default = generic):** `hl7_to_json_full` parses the HL7 ER7 wire format directly
+  (version-independent) and emits the whole message, with OBX flattened to key/value.
+  The curated `hl7_to_json` (HAPI/`Terser`, MSH/PID/NK1/PV1, HL7 v2.5) is also in the JAR
+  — see [src/README.md](src/README.md). Both use HAPI **HL7 v2** (`ca.uhn.hapi`), not FHIR.
+- **Error handling:** the generic UDF returns `{}` for non-HL7 input; the curated UDF
+  returns a `{"_parseError": ...}` object — neither fails the Flink statement.
 - **Cost:** clusters, Flink compute pools, and running statements incur charges while
   active — use `--teardown` when finished (see the Teardown section for exactly what it
   deletes vs. keeps).
+```
+
 
 ---
 

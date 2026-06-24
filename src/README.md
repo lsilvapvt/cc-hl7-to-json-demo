@@ -1,111 +1,129 @@
-# HL7 → JSON UDF — design, limitations, and extending to "ingest anything"
+# HL7 → JSON UDFs — design and field coverage
 
-This folder contains the sample Flink UDF
-[`Hl7ToJsonFunction`](main/java/com/confluent/hca/hl7/Hl7ToJsonFunction.java) and its
-[tests](test/java/com/confluent/hca/hl7/Hl7ToJsonFunctionTest.java). This document
-explains what the sample does, the deliberate limitations of its approach, and what
-you would change to handle arbitrary HL7 v2 messages.
+This folder contains **two** Flink scalar UDFs, both packaged in the same shaded JAR.
+Pick the one that matches your goal:
 
-## What the sample UDF does
+| UDF | Class / function name | Output | Use when |
+|-----|----------------------|--------|----------|
+| **Curated** | [`Hl7ToJsonFunction`](main/java/com/confluent/hca/hl7/Hl7ToJsonFunction.java) → `hl7_to_json` | Flat JSON, friendly keys, a fixed MSH/PID/NK1/PV1 field set | You want a clean, predictable schema for a known message shape |
+| **Generic** | [`Hl7ToJsonFullFunction`](main/java/com/confluent/hca/hl7/Hl7ToJsonFullFunction.java) → `hl7_to_json_full` | Full, lossless JSON of every segment/field/repetition + OBX flattening | "Ingest anything" — you need all segments (OBX, DG1, IN1, AL1, GT1, Z-segments, …) and any HL7 v2.x version |
 
-It parses an HL7 v2 (pipe-delimited / ER7) message with HAPI's `PipeParser` and reads
-values by **standard HL7 field coordinates** using a `Terser` (e.g. `/PID-5-1`,
-`/MSH-9-1`). It emits a flat JSON object containing a curated set of
-patient/visit fields.
+Tests: [curated](test/java/com/confluent/hca/hl7/Hl7ToJsonFunctionTest.java) ·
+[generic](test/java/com/confluent/hca/hl7/Hl7ToJsonFullFunctionTest.java).
 
-Because it reads by standard coordinates rather than matching literal text, it is
-**not tied to this repo's synthetic sample data**. Any conformant HL7 v2 message that
-contains the relevant segments will populate the same fields. Key properties:
+---
 
-- Works across message **types** (ADT, ORU, ORM, …) for the segments it reads.
-- Lenient parsing (`setValidating(false)`); version auto-detected from `MSH-12`.
-- Missing fields/segments are omitted; an unparseable message yields a
-  `{"_parseError": "...", "_raw": "..."}` object instead of failing the Flink statement.
+## 1. Curated UDF — `hl7_to_json`
 
-## Limitations (by design, to keep the demo simple)
+Parses with HAPI's `PipeParser` and reads values by **standard HL7 field coordinates**
+via a `Terser` (e.g. `/PID-5-1`, `/MSH-9-1`), emitting a flat JSON object with friendly
+keys (`patientId`, `familyName`, `dateOfBirth`, …). Because it reads by coordinates, it
+is **not tied to this repo's synthetic data** — but it only emits the fields it
+explicitly reads.
 
-1. **Fixed field whitelist.** Only a curated set of fields from **MSH, PID, NK1, PV1**
-   is extracted. Every other segment is silently ignored, including:
-   - `OBX` / `OBR` — observations / lab results
-   - `DG1` — diagnoses
-   - `AL1` — allergies
-   - `ORC` — common orders
-   - `IN1` / `IN2` / `GT1` — insurance / guarantor
-   - `Z*` — site-specific custom segments
+**Limitations (intentional, to keep a tidy demo schema):**
+1. **Fixed field whitelist** — only **MSH, PID, NK1, PV1**. It ignores `OBX`, `OBR`,
+   `DG1`, `AL1`, `ORC`, `IN1`/`IN2`/`GT1`, and `Z*` segments.
+2. **First occurrence only** — repeated `PID-3`, multiple `NK1`/`OBX` are not captured.
+3. **ER7 (pipe-delimited) only** — XML-encoded HL7 v2 / FHIR fall into `_parseError`.
+4. **Flat, all-string output** — no nesting, arrays, or typed values.
+5. **Coordinate fragility** — e.g. it reads race from `PID-10-2`; a message that puts
+   race in `PID-10-1` yields an empty `race`.
 
-   So "extract all the fields" really means "extract a patient/visit subset."
+> ⚠️ **Version/structure caveat.** The curated UDF relies on HAPI's typed object model,
+> which needs the **structure jar for the message's declared version** (`MSH-12`). This
+> JAR bundles only `hapi-structures-v25`. A message declaring a different version (e.g.
+> **v2.3**) parses into a `GenericMessage` that retains **only MSH** — so the curated UDF
+> would emit just the MSH fields for it. To support other versions, add the matching
+> `hapi-structures-v2x` dependency to [pom.xml](../pom.xml) (e.g. `hapi-structures-v23`).
+> The **generic UDF below does not have this limitation** — it parses the wire format
+> directly and is version-independent.
 
-2. **First occurrence only.** `Terser.get("/NK1-...")`, `/PID-3`, etc. return the
-   *first* repetition. Multiple next-of-kin, repeated patient identifiers (`PID-3` can
-   repeat), or multiple `OBX` rows are not captured.
+---
 
-3. **ER7 (pipe-delimited) encoding only.** XML-encoded HL7 v2 and HL7 FHIR are not
-   handled and would fall into `_parseError`.
+## 2. Generic UDF — `hl7_to_json_full` ("ingest anything")
 
-4. **Flat, all-string output.** No nested objects, no arrays for repetitions, no typed
-   values (numbers/dates/booleans stay strings).
+Serializes the **entire** message: every segment (including `Z*`), field, component,
+subcomponent, and repetition — no whitelist.
 
-5. **Single bundled version structures.** Only `hapi-structures-v25` is on the
-   classpath. Coordinate-based extraction still works for other declared versions
-   (HAPI falls back to a generic parse), but you don't get version-specific typing.
+**Why a hand-written ER7 parser instead of HAPI's object model?** HAPI needs a
+version-specific structure jar to model a message; without it, it drops everything but
+MSH (see the caveat above). This UDF instead parses the HL7 **ER7 wire format directly**,
+using the delimiters declared in `MSH-1`/`MSH-2`, so it works for **any HL7 v2.x
+version** without bundling per-version jars.
 
-## Extending to an "ingest anything" scenario
+### Output shape
+- **Top level:** one entry per segment name. A segment that occurs once is an object; a
+  repeated segment is an **array** of objects.
+- **Within a segment:** keys are HL7 **field numbers** (as strings); a repeated field is
+  an array.
+- **Within a field:** a simple value is a string; components/subcomponents become an
+  object keyed by position — except the common "only position 1 set" case **collapses to
+  a plain string**.
+- **Empty** fields/components/segments are omitted.
+- **OBX flattening:** `OBX` rows are collapsed into a single `"OBX"` object keyed by the
+  OBX-3 code → OBX-5 value (duplicate codes become an array). This matches the common
+  pattern of using OBX as a key/value extension carrier.
 
-The goal: faithfully serialize *any* HL7 v2 message — every segment, field, component,
-and repetition — without a predefined whitelist.
-
-### 1. Walk the parsed structure instead of a fixed coordinate list
-Rather than a hard-coded list of `Terser` paths, traverse the message generically:
-
-- Use `message.getNames()` to enumerate the top-level structures (segments and groups),
-  recursing into groups.
-- For each `Segment`, iterate `segment.numFields()`; for each field iterate its
-  repetitions (`segment.getField(i)` returns `Type[]`); for each repetition iterate
-  components/subcomponents via `Composite`/`Primitive`.
-- Build **nested JSON** where repeating segments/fields become **arrays**.
-
-HAPI APIs that help: `ca.uhn.hl7v2.model.Group`, `Segment`, `Type`, `Composite`,
-`Primitive`, and `ca.uhn.hl7v2.util.Terser.getPrimitive(...)`. `EncodingCharacters`
-(from `MSH`) tells you the component/subcomponent separators if you parse manually.
-
-A robust pattern is to parse with the `GenericParser`/`PipeParser`, then recurse the
-`Message` tree emitting `{ segmentName: [ { "1": ..., "2": [...] }, ... ] }`.
-
-### 2. Preserve repetitions and unknown/Z segments
-Generic traversal naturally captures `Z*` segments and repeats. Decide on a shape, e.g.:
-
+### Example (abridged, from a real `ADT^A08` v2.3 message)
 ```json
 {
-  "MSH": { "9": { "1": "ORU", "2": "R01" }, "12": "2.5" },
-  "PID": [ { "3": [ { "1": "MRN1" }, { "1": "MRN2" } ], "5": { "1": "DOE", "2": "JOHN" } } ],
-  "OBX": [ { "3": { "1": "GLU" }, "5": "95" }, { "3": { "1": "NA" }, "5": "140" } ]
+  "MSH": { "9": { "1": "ADT", "2": "A08" }, "12": "2.3" },
+  "PID": {
+    "3": [
+      { "1": "P0000000001", "4": "FAC001 MRN", "5": "MRN" },
+      { "1": "P00000000010", "4": "FAC001 Community MRN", "5": "Community Medical Record Number", "6": "MEDIPAC" }
+    ],
+    "5": { "1": "REDACTED-LAST-1", "2": "REDACTED-FIRST-1", "3": "R" },
+    "8": "M", "10": "White"
+  },
+  "NK1": [ { "...": "..." }, { "...": "..." } ],
+  "DG1": { "3": "K56.609", "4": "Unspecified intestinal obstruction" },
+  "IN1": { "...": "..." },
+  "OBX": { "HP_SCH": "MEDICARE  A", "MED_NEC_IND": "MN Passed", "HASP_HH_INCM": "75000" }
 }
 ```
 
-Numeric keys keep it lossless and schema-agnostic. If you prefer human-readable keys,
-map them per HL7 data dictionary (a much larger maintenance surface).
+Validated against the customer's three `ADT^A08` v2.3 messages in
+[../samples/adt_sample_messages.hl7](../samples/adt_sample_messages.hl7): all segments
+captured (incl. `ZPI/ZEI/ZAL/ZGI/ZVI`), `PID-3` repetitions as arrays, and ~72 flattened
+OBX key/value pairs per message.
 
-### 3. Handle multiple versions / encodings
-- Add the relevant `hapi-structures-v2x` dependencies (v2.3, v2.4, v2.6, v2.7, …) if you
-  want version-specific structures; otherwise rely on generic parsing.
-- For XML-encoded HL7 v2, use HAPI's `XMLParser`; detect encoding (leading `<`) and
-  dispatch. For FHIR, that's a different library entirely (HAPI FHIR), not this UDF.
+### Trade-offs
+- **Numeric field keys** are lossless and schema-agnostic, but less readable than the
+  curated UDF's named keys. For human-readable keys you'd map per the HL7 data dictionary
+  (a large maintenance surface).
+- Lenient: non-HL7 text yields `{}` rather than failing the statement.
 
-### 4. Keep it production-safe in Flink
-- Continue returning a structured `_parseError` (never throw) so one bad record can't
-  fail the statement.
-- Build HAPI/Jackson objects in `open()` (already done) — they aren't serializable.
-- Consider emitting a typed Flink `ROW`/structured type instead of a JSON string if
-  downstream consumers want columns; that requires declaring the UDF's result type.
+---
 
-### 5. Packaging
-- Keep `flink-table-common` as `provided`; bundle HAPI + structure jars + Jackson via
-  the shade plugin (as the sample's [pom.xml](../pom.xml) already does).
-- Adding more `hapi-structures-v2x` jars increases the artifact size — only include the
-  versions you actually need.
+## Registering both in Confluent Cloud Flink
 
-### Suggested rollout
-Add the generic implementation as a **second UDF** (e.g. `hl7_to_json_full` /
-`Hl7ToJsonFullFunction`) and keep the curated `hl7_to_json` for the clean demo schema.
-That lets you choose per Flink statement: a tidy fixed schema vs. lossless "ingest
-anything."
+They live in the same artifact JAR; register each with its class:
+
+```sql
+CREATE FUNCTION hl7_to_json
+  AS 'com.confluent.hca.hl7.Hl7ToJsonFunction'
+  USING JAR 'confluent-artifact://<ARTIFACT_ID>/<VERSION>';
+
+CREATE FUNCTION hl7_to_json_full
+  AS 'com.confluent.hca.hl7.Hl7ToJsonFullFunction'
+  USING JAR 'confluent-artifact://<ARTIFACT_ID>/<VERSION>';
+```
+
+Then in a transform, swap the function name (schema-less topics shown):
+```sql
+INSERT INTO `patient-json`
+SELECT `key`, ENCODE(hl7_to_json_full(DECODE(`val`, 'UTF-8')), 'UTF-8')
+FROM `hl7-source`;
+```
+
+---
+
+## Further extensions (not implemented)
+- **XML-encoded HL7 v2 / FHIR:** detect a leading `<` and dispatch to HAPI's `XMLParser`
+  (HL7 v2 XML) or HAPI FHIR (a different library) — out of scope for these UDFs.
+- **Typed output:** emit a Flink `ROW`/structured type instead of a JSON string if
+  downstream consumers want columns (requires declaring the UDF result type).
+- **Friendly keys for the generic UDF:** layer an HL7 data-dictionary mapping over the
+  numeric field positions.

@@ -332,9 +332,9 @@ start_transform() {
   log "Starting HL7 -> JSON transform statement"
   # Both topics are schema-less, so CC Flink models them as (key BYTES, val BYTES).
   # The SELECT must therefore match that two-column sink:
-  #   - DECODE(val,'UTF-8')  : source HL7 bytes -> STRING for the UDF
-  #   - hl7_to_json(...)     : STRING HL7 -> JSON STRING
-  #   - ENCODE(...,'UTF-8')  : JSON STRING -> BYTES for the sink 'val'
+  #   - DECODE(val,'UTF-8')        : source HL7 bytes -> STRING for the UDF
+  #   - ${FUNCTION_NAME}(...)      : STRING HL7 -> JSON STRING (default hl7_to_json_full)
+  #   - ENCODE(...,'UTF-8')        : JSON STRING -> BYTES for the sink 'val'
   #   - key                  : passed through unchanged
   local sql
   sql="INSERT INTO \`${TARGET_TOPIC}\`

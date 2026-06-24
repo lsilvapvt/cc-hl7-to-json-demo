@@ -37,9 +37,17 @@ CLUSTER_CKU="1"
 # --- Demo objects -------------------------------------------------------------
 SOURCE_TOPIC="hl7-source"
 TARGET_TOPIC="patient-json"
-FUNCTION_NAME="hl7_to_json"
-ARTIFACT_NAME="hl7-to-json-udf"
-UDF_CLASS="com.confluent.hca.hl7.Hl7ToJsonFunction"
 
-# Number of sample HL7 records to produce.
-SAMPLE_COUNT="10"
+# UDF deployed and used by the transform. Default is the GENERIC "ingest anything"
+# UDF, which emits the full message (all segments incl. Z-segments, repetitions, and
+# flattened OBX) and handles any HL7 v2.x version.
+FUNCTION_NAME="hl7_to_json_full"
+UDF_CLASS="com.confluent.hca.hl7.Hl7ToJsonFullFunction"
+# For the curated MSH/PID/NK1/PV1 subset instead, use (note: HL7 v2.5 only):
+#   FUNCTION_NAME="hl7_to_json"
+#   UDF_CLASS="com.confluent.hca.hl7.Hl7ToJsonFunction"
+ARTIFACT_NAME="hl7-to-json-udf"
+
+# Number of sample HL7 records to produce (the generator ships 3 patient templates,
+# matching the sample set; higher counts cycle through them).
+SAMPLE_COUNT="300"

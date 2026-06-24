@@ -5,17 +5,20 @@ reads patient data in **HL7 v2** format from a Kafka topic, transforms it into
 **JSON**, and writes the result to another Kafka topic.
 
 ```
-┌────────────────┐      Confluent Cloud Flink       ┌────────────────┐
-│  hl7-source    │   ┌──────────────────────────┐   │  patient-json  │
-│  (raw HL7 v2)  ├──▶│  hl7_to_json(...) UDF    ├──▶│  (JSON)        │
-└────────────────┘   │  HAPI parse → JSON       │   └────────────────┘
-                     └──────────────────────────┘
+┌────────────────┐      Confluent Cloud Flink         ┌────────────────┐
+│  hl7-source    │   ┌────────────────────────────┐   │  patient-json  │
+│  (raw HL7 v2)  ├──▶│  hl7_to_json_full(...) UDF  ├──▶│  (JSON)        │
+└────────────────┘   │  HL7 v2 → JSON             │   └────────────────┘
+                     └────────────────────────────┘
 ```
 
-The UDF is built with [HAPI HL7 v2](https://hapifhir.github.io/hapi-hl7v2/) and plain
-Java (no heavyweight frameworks). It reads values by standard HL7 field coordinates, so
-it works on real HL7 v2 messages — not just this repo's sample data. See
-[src/README.md](src/README.md) for the UDF's design, field coverage, and limitations.
+Two UDFs ship in the JAR (plain Java, no heavyweight frameworks). The **default**,
+`hl7_to_json_full`, parses the HL7 ER7 wire format directly and emits the **entire**
+message — every segment (incl. `Z*`), repetitions as arrays, and `OBX` flattened to
+key/value — for any HL7 v2.x version. The curated `hl7_to_json` reads a fixed
+MSH/PID/NK1/PV1 subset by HL7 coordinates using [HAPI HL7 v2](https://hapifhir.github.io/hapi-hl7v2/).
+Both work on real HL7 messages, not just this repo's sample data. See
+[src/README.md](src/README.md) for design, field coverage, and trade-offs.
 
 ---
 
@@ -57,12 +60,13 @@ what it created** afterward (pinned/reused resources are preserved).
 
 | Path | Description |
 |------|-------------|
-| [src/main/java/com/confluent/hca/hl7/Hl7ToJsonFunction.java](src/main/java/com/confluent/hca/hl7/Hl7ToJsonFunction.java) | The Flink `ScalarFunction` UDF (HAPI HL7 v2 → JSON) |
-| [src/test/java/com/confluent/hca/hl7/Hl7ToJsonFunctionTest.java](src/test/java/com/confluent/hca/hl7/Hl7ToJsonFunctionTest.java) | JUnit 5 tests |
-| [src/README.md](src/README.md) | UDF design, limitations, and how to extend to "ingest anything" |
+| [src/main/java/com/confluent/hca/hl7/Hl7ToJsonFunction.java](src/main/java/com/confluent/hca/hl7/Hl7ToJsonFunction.java) | **Curated** UDF `hl7_to_json` — flat, friendly MSH/PID/NK1/PV1 fields |
+| [src/main/java/com/confluent/hca/hl7/Hl7ToJsonFullFunction.java](src/main/java/com/confluent/hca/hl7/Hl7ToJsonFullFunction.java) | **Generic** UDF `hl7_to_json_full` — full message, any version, OBX flattening |
+| [src/test/java/com/confluent/hca/hl7/](src/test/java/com/confluent/hca/hl7/) | JUnit 5 tests for both UDFs |
+| [src/README.md](src/README.md) | Design & field coverage of both UDFs |
 | [pom.xml](pom.xml) | Maven build; produces a shaded uber JAR (Java 11) |
 | [scripts/deploy-demo.sh](scripts/deploy-demo.sh) | End-to-end demo deploy via the Confluent CLI |
-| [scripts/generate-hl7-data.sh](scripts/generate-hl7-data.sh) | Generates fictitious HL7 v2 sample messages |
+| [scripts/generate-hl7-data.sh](scripts/generate-hl7-data.sh) | Generates fictitious ADT^A08 v2.3 sample messages (distinct patients) |
 | [demo.config.example](demo.config.example) | Config template for the demo script |
 | [INSTALL-UI.md](INSTALL-UI.md) | **Option 1** — manual install via the CC Console |
 | [DEMO.md](DEMO.md) | **Option 2** — full automated demo |
@@ -78,8 +82,9 @@ mvn -DskipTests=false package
 # -> target/hl7-to-json-udf-1.0.0.jar
 ```
 
-- UDF class: `com.confluent.hca.hl7.Hl7ToJsonFunction`
-- Suggested function name: `hl7_to_json`
+The single JAR contains both UDFs:
+- Default (generic): class `com.confluent.hca.hl7.Hl7ToJsonFullFunction` → function `hl7_to_json_full`
+- Curated: class `com.confluent.hca.hl7.Hl7ToJsonFunction` → function `hl7_to_json`
 - `flink-table-common` is `provided` (the CC Flink runtime supplies it), so it is not
   bundled into the JAR — this is expected.
 
@@ -87,12 +92,15 @@ mvn -DskipTests=false package
 
 ## Notes
 
-- **Fictitious data only.** The sample HL7 messages contain entirely fake patient
-  information. Never load real PHI into the demo.
-- **HAPI HL7 v2, not FHIR.** This uses the `ca.uhn.hapi` HL7 v2 library, not HAPI FHIR.
-- **Field coverage.** The sample UDF extracts a curated MSH/PID/NK1/PV1 field set
-  (first occurrence). It silently ignores other segments (OBX, DG1, AL1, IN1, Z-…).
-  See [src/README.md](src/README.md) to extend it.
+- **Fictitious data only.** The generator emits synthetic `ADT^A08` v2.3 messages
+  (distinct patient per record). All identifiers are fake — never load real PHI.
+- **HAPI HL7 v2, not FHIR.** The curated UDF uses the `ca.uhn.hapi` HL7 v2 library (not
+  HAPI FHIR); the generic UDF parses the ER7 wire format directly (no HAPI).
+- **Two UDFs.** `hl7_to_json` (curated) emits a clean MSH/PID/NK1/PV1 subset;
+  `hl7_to_json_full` (generic) emits the entire message — every segment (incl. `Z*`),
+  repetitions as arrays, and OBX flattened to key/value. Both are in the same JAR. See
+  [src/README.md](src/README.md) for coverage, trade-offs, and a version caveat for the
+  curated one.
 
 ## Reference documentation
 
