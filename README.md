@@ -7,7 +7,7 @@ reads patient data in **HL7 v2** format from a Kafka topic, transforms it into
 ```
 ┌────────────────┐      Confluent Cloud Flink         ┌────────────────┐
 │  hl7-source    │   ┌────────────────────────────┐   │  patient-json  │
-│  (raw HL7 v2)  ├──▶│  hl7_to_json_full(...) UDF  ├──▶│  (JSON)        │
+│  (raw HL7 v2)  ├──▶│  hl7_to_json_full(...) UDF ├──▶│  (JSON)        │
 └────────────────┘   │  HL7 v2 → JSON             │   └────────────────┘
                      └────────────────────────────┘
 ```
